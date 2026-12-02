@@ -4,7 +4,7 @@ Translate text with the model the current OpenCode session is already using.
 Select text, press a shortcut, and read the translation in a modal. Nothing is
 written to the conversation.
 
-A TUI plugin for OpenCode 2.3.x.
+A TUI plugin for OpenCode 2.3 and newer.
 
 ## Behavior
 
@@ -26,6 +26,11 @@ Translation is stateless: it calls `experimental.generate.text` with the
 session's selected model, so no message is added to the session. If that
 experimental route is unavailable and a session is open, it falls back to
 `session.generate`.
+
+OpenCode resolves `experimental.generate.text` against a lazily booted model
+catalog. The first call on a cold server can therefore report the currently
+selected model as missing; the plugin retries briefly instead of showing that
+error.
 
 Pressing a shortcut while a translation is running is ignored, so two dialogs
 can never race.

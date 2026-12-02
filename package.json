@@ -1,7 +1,7 @@
 {
   "name": "opencode-translate",
   "version": "0.1.0",
-  "description": "Translate selected text with the session's model. A TUI plugin for OpenCode 2.3.x.",
+  "description": "Translate selected text with the session's model. A TUI plugin for OpenCode 2.3 and newer.",
   "keywords": [
     "opencode",
     "plugin",
@@ -44,8 +44,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@opencode/plugin": "^2.3.2",
-    "@opencode/theme": "^2.3.2",
+    "@opencode/plugin": "^2.4.3",
+    "@opencode/theme": "^2.4.3",
     "@opentui/solid": "^0.9.2",
     "@types/node": "^24.0.0",
     "eslint": "^10.15.0",

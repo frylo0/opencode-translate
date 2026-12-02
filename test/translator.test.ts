@@ -14,6 +14,8 @@ import {
 interface HarnessOptions {
   readonly reply?: GenerateTextResponse
   readonly fail?: Error
+  /** Failures raised before the first successful generation, in order. */
+  readonly failures?: readonly Error[]
   readonly sessionReply?: GenerateTextResponse
   readonly model?: ModelSelection
   readonly route?: RouteLike
@@ -22,12 +24,16 @@ interface HarnessOptions {
 function harness(options: HarnessOptions = {}) {
   const calls: GenerateTextRequest[] = []
   const sessionCalls: Array<{ readonly sessionID: string; readonly prompt: string }> = []
+  const waits: number[] = []
+  const failures = [...(options.failures ?? [])]
 
   const client: TranslationClient = {
     experimental: {
       generate: {
         text: async (input) => {
           calls.push(input)
+          const failure = failures.shift()
+          if (failure) throw failure
           if (options.fail) throw options.fail
           return options.reply ?? { text: "translated" }
         },
@@ -45,9 +51,21 @@ function harness(options: HarnessOptions = {}) {
     client,
     currentModel: () => options.model,
     currentRoute: () => options.route ?? { type: "home" },
+    wait: async (milliseconds) => {
+      waits.push(milliseconds)
+    },
   })
 
-  return { translator, calls, sessionCalls }
+  return { translator, calls, sessionCalls, waits }
+}
+
+function modelNotFound(modelID = "m"): Error {
+  return Object.assign(new Error(`Model not found: p/${modelID}`), {
+    name: "ModelNotFoundError",
+    _tag: "ModelNotFoundError",
+    providerID: "p",
+    modelID,
+  })
 }
 
 describe("toModelRef", () => {
@@ -149,5 +167,47 @@ describe("createTranslator", () => {
 
     await expect(translator.translate({ text: "hola", target: "ru" })).rejects.toBe(fail)
     expect(sessionCalls).toHaveLength(0)
+  })
+
+  it("retries while the server warms the model catalog", async () => {
+    const noSuchModel = Object.assign(new Error("No such languageModel: m"), {
+      name: "AI_NoSuchModelError",
+    })
+    const { translator, calls, waits } = harness({
+      failures: [modelNotFound("m"), noSuchModel],
+      reply: { text: "warm" },
+      model: { providerID: "p", modelID: "m" },
+    })
+
+    await expect(translator.translate({ text: "hola", target: "ru" })).resolves.toBe("warm")
+    expect(calls).toHaveLength(3)
+    expect(waits).toEqual([100, 200])
+    expect(calls[2]?.model).toEqual({ id: "m", providerID: "p" })
+  })
+
+  it("gives up after the warm-up window", async () => {
+    const failures = Array.from({ length: 8 }, () => modelNotFound("m"))
+    const { translator, calls, waits } = harness({
+      failures,
+      model: { providerID: "p", modelID: "m" },
+    })
+
+    await expect(translator.translate({ text: "hola", target: "ru" })).rejects.toMatchObject({
+      name: "ModelNotFoundError",
+    })
+    expect(calls).toHaveLength(8)
+    expect(waits).toEqual([100, 200, 400, 800, 1_600, 3_200, 4_000])
+  })
+
+  it("does not retry failures other than a missing model", async () => {
+    const fail = Object.assign(new Error("provider down"), { name: "ProviderRequestError" })
+    const { translator, calls, waits } = harness({
+      failures: [fail],
+      model: { providerID: "p", modelID: "m" },
+    })
+
+    await expect(translator.translate({ text: "hola", target: "ru" })).rejects.toBe(fail)
+    expect(calls).toHaveLength(1)
+    expect(waits).toEqual([])
   })
 })

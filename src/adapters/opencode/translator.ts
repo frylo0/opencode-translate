@@ -53,6 +53,34 @@ export interface TranslatorDeps {
   readonly client: TranslationClient
   readonly currentModel: () => ModelSelection | undefined
   readonly currentRoute: () => RouteLike
+  /** Test seam: waits between attempts that let the server warm its model catalog. */
+  readonly wait?: (milliseconds: number) => Promise<void>
+}
+
+/**
+ * `experimental.generate.text` resolves models against the global config
+ * location, which OpenCode boots lazily. The first call into a cold server can
+ * therefore report a model that exists as missing; once the location finishes
+ * booting, the same call succeeds. These delays cover that warm-up.
+ */
+const MODEL_WARMUP_DELAYS_MS = [100, 200, 400, 800, 1_600, 3_200, 4_000] as const
+
+const defaultWait = (milliseconds: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
+
+const MODEL_NOT_FOUND_NAMES = new Set([
+  "ModelNotFoundError",
+  "NoSuchModelError",
+  "AI_NoSuchModelError",
+])
+
+/** A missing model, whether the promise client or an AI SDK provider reports it. */
+function isModelNotFound(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false
+  const record = error as Record<string, unknown>
+  const name = record.name ?? record._tag
+  if (typeof name === "string" && MODEL_NOT_FOUND_NAMES.has(name)) return true
+  return typeof record.message === "string" && /(?:model not found|no such model)/i.test(record.message)
 }
 
 export function toModelRef(selection: ModelSelection | undefined): ModelRef | undefined {
@@ -114,6 +142,26 @@ function sessionGenerate(
   return generate?.({ sessionID: route.sessionID, prompt })
 }
 
+async function generateText(
+  deps: TranslatorDeps,
+  prompt: string,
+  model: ModelRef | undefined,
+): Promise<GenerateTextResponse | undefined> {
+  const generate = () =>
+    deps.client.experimental.generate.text(model ? { prompt, model } : { prompt })
+  const wait = deps.wait ?? defaultWait
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await generate()
+    } catch (error) {
+      const delay = MODEL_WARMUP_DELAYS_MS[attempt]
+      if (delay === undefined || !isModelNotFound(error)) throw error
+      await wait(delay)
+    }
+  }
+}
+
 /**
  * Translate with the model the TUI already has selected. The stateless
  * generation route does not touch session history; `session.generate` is only
@@ -126,7 +174,7 @@ export function createTranslator(deps: TranslatorDeps): TranslatorPort {
       const model = toModelRef(deps.currentModel())
 
       try {
-        const response = await deps.client.experimental.generate.text(model ? { prompt, model } : { prompt })
+        const response = await generateText(deps, prompt, model)
         return extractTranslationText(response)
       } catch (error) {
         if (!isUnavailableEndpoint(error)) throw error

@@ -45,6 +45,8 @@ export interface TranslatorDeps {
     readonly client: TranslationClient;
     readonly currentModel: () => ModelSelection | undefined;
     readonly currentRoute: () => RouteLike;
+    /** Test seam: waits between attempts that let the server warm its model catalog. */
+    readonly wait?: (milliseconds: number) => Promise<void>;
 }
 export declare function toModelRef(selection: ModelSelection | undefined): ModelRef | undefined;
 /**

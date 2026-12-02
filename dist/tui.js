@@ -332,6 +332,35 @@ function buildPrompt(target, source) {
 	].join("\n");
 }
 // src/adapters/opencode/translator.ts
+/**
+* `experimental.generate.text` resolves models against the global config
+* location, which OpenCode boots lazily. The first call into a cold server can
+* therefore report a model that exists as missing; once the location finishes
+* booting, the same call succeeds. These delays cover that warm-up.
+*/
+var MODEL_WARMUP_DELAYS_MS = [
+	100,
+	200,
+	400,
+	800,
+	1600,
+	3200,
+	4e3
+];
+var defaultWait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+var MODEL_NOT_FOUND_NAMES = /* @__PURE__ */ new Set([
+	"ModelNotFoundError",
+	"NoSuchModelError",
+	"AI_NoSuchModelError"
+]);
+/** A missing model, whether the promise client or an AI SDK provider reports it. */
+function isModelNotFound(error) {
+	if (typeof error !== "object" || error === null) return false;
+	const record = error;
+	const name = record.name ?? record._tag;
+	if (typeof name === "string" && MODEL_NOT_FOUND_NAMES.has(name)) return true;
+	return typeof record.message === "string" && /(?:model not found|no such model)/i.test(record.message);
+}
 function toModelRef(selection) {
 	if (!selection) return void 0;
 	return {
@@ -373,6 +402,20 @@ function sessionGenerate(deps, prompt) {
 		prompt
 	});
 }
+async function generateText(deps, prompt, model) {
+	const generate = () => deps.client.experimental.generate.text(model ? {
+		prompt,
+		model
+	} : { prompt });
+	const wait = deps.wait ?? defaultWait;
+	for (let attempt = 0;; attempt++) try {
+		return await generate();
+	} catch (error) {
+		const delay = MODEL_WARMUP_DELAYS_MS[attempt];
+		if (delay === void 0 || !isModelNotFound(error)) throw error;
+		await wait(delay);
+	}
+}
 /**
 * Translate with the model the TUI already has selected. The stateless
 * generation route does not touch session history; `session.generate` is only
@@ -383,10 +426,7 @@ function createTranslator(deps) {
 		const prompt = buildPrompt(target, text);
 		const model = toModelRef(deps.currentModel());
 		try {
-			return extractTranslationText(await deps.client.experimental.generate.text(model ? {
-				prompt,
-				model
-			} : { prompt }));
+			return extractTranslationText(await generateText(deps, prompt, model));
 		} catch (error) {
 			if (!isUnavailableEndpoint(error)) throw error;
 			const fallback = sessionGenerate(deps, prompt);
